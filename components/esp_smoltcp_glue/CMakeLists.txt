@@ -11,7 +11,18 @@ idf_component_register(
     REQUIRES esp_common
 )
 
-set(RUST_TARGET   "riscv32imafc-unknown-none-elf")
+# Select Rust target triple based on IDF_TARGET.
+# ESP32-P4: riscv32imafc (FPU), ESP32-C3/C2/H2: riscv32imc (no FPU).
+if(CONFIG_IDF_TARGET_ESP32P4)
+    set(RUST_TARGET "riscv32imafc-unknown-none-elf")
+elseif(CONFIG_IDF_TARGET_ESP32C3 OR CONFIG_IDF_TARGET_ESP32C2
+       OR CONFIG_IDF_TARGET_ESP32H2)
+    set(RUST_TARGET "riscv32imc-unknown-none-elf")
+elseif(CONFIG_IDF_TARGET_ESP32C6 OR CONFIG_IDF_TARGET_ESP32C5)
+    set(RUST_TARGET "riscv32imac-unknown-none-elf")
+else()
+    set(RUST_TARGET "riscv32imc-unknown-none-elf")
+endif()
 set(RUST_PROFILE  "release")
 set(CARGO_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/rust")
 set(RUST_LIB

@@ -372,8 +372,16 @@ esp_err_t net_stack_init(void)
     if (inited) return ESP_OK;
     inited = true;
 
-    ESP_RETURN_ON_ERROR(nvs_flash_init(), TAG, "nvs init");
-    ESP_RETURN_ON_ERROR(esp_event_loop_create_default(), TAG, "event loop");
+    /* These may already have been called by the app — tolerate that. */
+    esp_err_t nret = nvs_flash_init();
+    if (nret != ESP_OK && nret != ESP_ERR_NVS_NO_FREE_PAGES &&
+        nret != ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_RETURN_ON_ERROR(nret, TAG, "nvs init");
+    }
+    esp_err_t eret = esp_event_loop_create_default();
+    if (eret != ESP_OK && eret != ESP_ERR_INVALID_STATE) {
+        ESP_RETURN_ON_ERROR(eret, TAG, "event loop");
+    }
 
     s_evt = xEventGroupCreate();
     s_progress_evt = xEventGroupCreate();
@@ -403,7 +411,7 @@ esp_err_t net_stack_init(void)
         CONFIG_NETSTACK_TASK_CORE < 0 ? tskNO_AFFINITY : CONFIG_NETSTACK_TASK_CORE);
     if (ok != pdPASS) return ESP_ERR_NO_MEM;
 
-    ESP_LOGI(TAG, "esp_smoltcp ready (no L2 attached yet — call esp_smoltcp_attach_eth)");
+    ESP_LOGI(TAG, "esp_smoltcp ready (no L2 attached yet — call attach_eth or attach_wifi)");
     return ESP_OK;
 }
 
@@ -412,12 +420,15 @@ esp_err_t net_stack_init(void)
  * installed, possibly already started). We register our RX hook + event
  * handler, allocate the smoltcp iface, and (re)start the eth driver. */
 
+#ifdef CONFIG_ETH_ENABLED
 #include "esp_eth.h"
+#endif
 #include "esp_event.h"
 #include "esp_mac.h"
 #include "esp_check.h"
 #include "esp_attr.h"
 
+#ifdef CONFIG_ETH_ENABLED
 static esp_eth_handle_t s_eth_handle;
 
 static IRAM_ATTR esp_err_t eth_input_cb(esp_eth_handle_t h, uint8_t *buf, uint32_t len, void *priv)
@@ -500,6 +511,97 @@ esp_err_t esp_smoltcp_attach_eth(esp_eth_handle_t eth_handle)
     extern esp_err_t ptp_start(net_iface_id_t iface);
     ptp_start(NET_IFACE_ETH);
 #endif
+
+    if (s_task) xTaskNotifyGive(s_task);
+    return ESP_OK;
+}
+#endif /* CONFIG_ETH_ENABLED */
+
+/* ---------------------------------------------------------------------- */
+/* WiFi STA attach: hook into esp_wifi's internal RX/TX path so that
+ * 802.3 frames flow through smoltcp instead of lwIP.                     */
+
+#include "esp_wifi.h"
+#include "esp_private/wifi.h"
+
+static IRAM_ATTR esp_err_t wifi_rx_cb(void *buffer, uint16_t len, void *eb)
+{
+    net_frame_t *f = net_frame_alloc(len);
+    if (f) {
+        memcpy(f->data, buffer, len);
+        net_stack_post_rx(ESP_SMOLTCP_IFACE_WIFI, f);
+    }
+    esp_wifi_internal_free_rx_buffer(eb);
+    return ESP_OK;
+}
+
+static IRAM_ATTR esp_err_t wifi_tx(net_iface_t *iface, const uint8_t *frame, size_t len)
+{
+    (void)iface;
+    int ret = esp_wifi_internal_tx(WIFI_IF_STA, (void *)frame, (uint16_t)len);
+    return (ret == 0) ? ESP_OK : ESP_FAIL;
+}
+
+static void wifi_event_handler(void *arg, esp_event_base_t base,
+                               int32_t id, void *data)
+{
+    (void)arg; (void)data;
+    if (base == WIFI_EVENT) {
+        switch (id) {
+        case WIFI_EVENT_STA_CONNECTED:
+            ESP_LOGI(TAG, "WiFi STA connected — registering RX callback");
+            esp_wifi_internal_reg_rxcb(WIFI_IF_STA, wifi_rx_cb);
+            net_stack_link_event(ESP_SMOLTCP_IFACE_WIFI, true);
+            break;
+        case WIFI_EVENT_STA_DISCONNECTED:
+            ESP_LOGI(TAG, "WiFi STA disconnected");
+            esp_wifi_internal_reg_rxcb(WIFI_IF_STA, NULL);
+            net_stack_link_event(ESP_SMOLTCP_IFACE_WIFI, false);
+            /* Auto-reconnect — keeps user code simple. */
+            esp_wifi_connect();
+            break;
+        default: break;
+        }
+    }
+}
+
+esp_err_t esp_smoltcp_attach_wifi(void)
+{
+    if (s_ifaces[ESP_SMOLTCP_IFACE_WIFI].enabled) return ESP_ERR_INVALID_STATE;
+
+    net_iface_t *iface = &s_ifaces[ESP_SMOLTCP_IFACE_WIFI];
+    iface->enabled = true;
+    iface->tx = wifi_tx;
+
+    /* Read the STA MAC from eFuse. */
+    ESP_RETURN_ON_ERROR(esp_read_mac(iface->mac, ESP_MAC_WIFI_STA), TAG, "get WiFi MAC");
+
+    ESP_RETURN_ON_ERROR(
+        esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
+                                   wifi_event_handler, NULL),
+        TAG, "WiFi event handler");
+
+    iface->smoltcp_handle = smoltcp_iface_new((uint32_t)ESP_SMOLTCP_IFACE_WIFI, iface->mac);
+
+    /* DHCP will be enabled once the STA actually connects (link-up).
+     * Pre-enable it so the DHCP client starts discovery on link-up. */
+#if CONFIG_NETSTACK_DHCPV4_CLIENT
+    SMOLTCP_LOCK();
+    smoltcp_iface_enable_dhcp(iface->smoltcp_handle);
+    SMOLTCP_UNLOCK();
+#else
+    uint32_t ip_be = 0, gw_be = 0;
+    smoltcp_parse_ipv4(CONFIG_NETSTACK_STATIC_IP, &ip_be);
+    smoltcp_parse_ipv4(CONFIG_NETSTACK_STATIC_GW, &gw_be);
+    SMOLTCP_LOCK();
+    smoltcp_iface_set_static(iface->smoltcp_handle, ip_be, 24, gw_be);
+    SMOLTCP_UNLOCK();
+#endif
+
+    ESP_LOGI(TAG, "WiFi STA attached, MAC %02x:%02x:%02x:%02x:%02x:%02x, DHCPv4 %s",
+             iface->mac[0], iface->mac[1], iface->mac[2],
+             iface->mac[3], iface->mac[4], iface->mac[5],
+             CONFIG_NETSTACK_DHCPV4_CLIENT ? "enabled" : "static");
 
     if (s_task) xTaskNotifyGive(s_task);
     return ESP_OK;

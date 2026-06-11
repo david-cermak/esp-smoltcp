@@ -19,14 +19,17 @@ extern "C" {
  *
  *        esp_smoltcp_init();
  *
- *   2. Bring up your L2 driver yourself (esp_eth_driver_install + start,
- *      or ESP-Hosted), then attach it:
+ *   2. Bring up your L2 driver yourself, then attach it:
  *
+ *      Ethernet:
  *        esp_smoltcp_attach_eth(eth_handle);
+ *
+ *      WiFi STA (call after esp_wifi_start):
+ *        esp_smoltcp_attach_wifi();
  *
  *   3. Optionally wait for an IP:
  *
- *        esp_smoltcp_wait_for_ip(ESP_SMOLTCP_IFACE_ETH, 10000);
+ *        esp_smoltcp_wait_for_ip(ESP_SMOLTCP_IFACE_WIFI, 10000);
  *
  * Once attached + with link up, BSD sockets just work — esp_http_server,
  * esp-tls, esp-mqtt, etc. all see smoltcp underneath via the linker
@@ -70,7 +73,25 @@ esp_err_t esp_smoltcp_init(void);
  *   esp_smoltcp_init();
  *   esp_smoltcp_attach_eth(h);
  */
+#ifdef CONFIG_ETH_ENABLED
 esp_err_t esp_smoltcp_attach_eth(esp_eth_handle_t eth_handle);
+#endif
+
+/* Attach WiFi STA to interface ESP_SMOLTCP_IFACE_WIFI. The caller must
+ * have already called esp_wifi_init() and esp_wifi_start() (STA mode).
+ * This hooks into the WiFi driver's internal RX/TX path and starts
+ * DHCP once the STA associates.
+ *
+ * Typical use:
+ *   wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+ *   esp_wifi_init(&cfg);
+ *   esp_wifi_set_mode(WIFI_MODE_STA);
+ *   esp_wifi_set_config(WIFI_IF_STA, &sta_cfg);
+ *   esp_wifi_start();
+ *   esp_smoltcp_init();
+ *   esp_smoltcp_attach_wifi();
+ */
+esp_err_t esp_smoltcp_attach_wifi(void);
 
 /* Optional: register a callback for high-level events. Single global
  * callback; replace by calling again with a different cb. */

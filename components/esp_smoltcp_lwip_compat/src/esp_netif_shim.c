@@ -21,6 +21,10 @@
 
 #include "esp_smoltcp.h"
 
+#ifndef CONFIG_APP_HOSTNAME
+#define CONFIG_APP_HOSTNAME "espressif"
+#endif
+
 __attribute__((unused))
 static const char *TAG = "esp_netif_shim";
 

@@ -1,14 +1,23 @@
-[build]
-target = "riscv32imafc-unknown-none-elf"
-
 [unstable]
 build-std = ["core", "alloc"]
 
+# ESP32-P4 (riscv32imafc — single-precision FPU)
 [target.riscv32imafc-unknown-none-elf]
 rustflags = [
-    # ESP32-P4 HP cores are RV32IMAFC (single-precision FPU). The Rust
-    # target ABI must match GCC's ABI exactly or `ld` rejects the link
-    # with "can't link soft-float modules with single-float modules".
+    "-C", "link-arg=-nostartfiles",
+    "-C", "force-frame-pointers=yes",
+]
+
+# ESP32-C3 / C2 / H2 (riscv32imc — no FPU, no atomics)
+[target.riscv32imc-unknown-none-elf]
+rustflags = [
+    "-C", "link-arg=-nostartfiles",
+    "-C", "force-frame-pointers=yes",
+]
+
+# ESP32-C6 / C5 (riscv32imac — atomics, no FPU)
+[target.riscv32imac-unknown-none-elf]
+rustflags = [
     "-C", "link-arg=-nostartfiles",
     "-C", "force-frame-pointers=yes",
 ]

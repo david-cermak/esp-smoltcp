@@ -44,3 +44,18 @@ set(WRAPPED
 foreach(sym ${WRAPPED})
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=${sym}")
 endforeach()
+
+# esp_netif shim: redirect IDF's esp_netif queries to smoltcp state.
+set(NETIF_WRAPPED
+    esp_netif_get_handle_from_ifkey
+    esp_netif_next_unsafe
+    esp_netif_get_ip_info
+    esp_netif_get_mac
+    esp_netif_get_ifkey
+    esp_netif_get_hostname
+    esp_netif_set_hostname
+    esp_netif_is_netif_up
+)
+foreach(sym ${NETIF_WRAPPED})
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=${sym}")
+endforeach()

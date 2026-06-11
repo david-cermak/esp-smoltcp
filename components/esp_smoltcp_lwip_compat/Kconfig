@@ -48,4 +48,29 @@ config LWIP_COMPAT_DEFAULT_IFACE_ETH
         it via this interface. Falls back to whichever iface currently
         has an IP if the preferred one doesn't.
 
+choice NETSTACK_MODE
+    prompt "Network interface mode"
+    default NETSTACK_MODE_ETH if ETH_ENABLED
+    default NETSTACK_MODE_WIFI
+    depends on LWIP_COMPAT_ENABLE
+    help
+        Which interfaces the esp_netif shim exposes.
+
+    config NETSTACK_MODE_ETH
+        bool "Ethernet only"
+        depends on ETH_ENABLED
+
+    config NETSTACK_MODE_WIFI
+        bool "WiFi STA only"
+
+    config NETSTACK_MODE_DUAL
+        bool "Ethernet + WiFi STA"
+        depends on ETH_ENABLED
+endchoice
+
+config APP_HOSTNAME
+    string "Device hostname (returned by esp_netif_get_hostname)"
+    default "espressif"
+    depends on LWIP_COMPAT_ENABLE
+
 endmenu
